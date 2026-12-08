@@ -50,7 +50,9 @@ jobs:
           path: VozPlayer_proyecto/reproductor_voz_android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Pruebas (buscador por voz y arranque de la app)
-        run: bash ./gradlew --no-daemon testDebugUnitTest
+        # Un reintento: Maven Central a veces responde "429 Too Many Requests" al descargar
+        # las herramientas de prueba. Si la falla es real, el segundo intento también falla.
+        run: bash ./gradlew --no-daemon testDebugUnitTest || (echo "Reintentando en 30 s…" && sleep 30 && bash ./gradlew --no-daemon testDebugUnitTest)
 
       # Solo si compiló y pasó todas las pruebas: se publica en un enlace fijo, sin ZIP ni sesión:
       # https://github.com/<repo>/releases/download/vozplayer-ultima/VozPlayer.apk
