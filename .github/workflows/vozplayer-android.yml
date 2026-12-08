@@ -7,6 +7,10 @@ on:
       - ".github/workflows/vozplayer-android.yml"
   workflow_dispatch:
 
+# Permiso para publicar el APK en el enlace directo (Releases).
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -47,6 +51,26 @@ jobs:
 
       - name: Pruebas (buscador por voz y arranque de la app)
         run: bash ./gradlew --no-daemon testDebugUnitTest
+
+      # Solo si compiló y pasó todas las pruebas: se publica en un enlace fijo, sin ZIP ni sesión:
+      # https://github.com/<repo>/releases/download/vozplayer-ultima/VozPlayer.apk
+      - name: Publicar enlace directo (VozPlayer.apk)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/VozPlayer.apk"
+          TAG=vozplayer-ultima
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          TITLE="VozPlayer $VERSION (última versión)"
+          NOTES="Descarga directa: VozPlayer.apk (instalar encima, conserva los repertorios). VozPlayer $VERSION · $(date -u +'%Y-%m-%d %H:%M') UTC · commit ${GITHUB_SHA::7}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RUNNER_TEMP/VozPlayer.apk" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$RUNNER_TEMP/VozPlayer.apk" --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA"
+          fi
+          echo "Enlace directo: https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/VozPlayer.apk"
 
       - name: Diagnóstico de letras en internet
         continue-on-error: true
