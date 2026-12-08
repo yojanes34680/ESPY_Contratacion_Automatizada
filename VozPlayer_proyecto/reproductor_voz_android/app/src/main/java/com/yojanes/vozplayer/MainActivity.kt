@@ -78,7 +78,7 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            if (hasMediaPermission()) loadLibrary() else showEmpty(getString(R.string.permission_needed))
+            if (hasMediaPermission() || folders.active != null) loadLibrary() else showEmpty(getString(R.string.permission_needed))
         }
 
     private val speechLauncher =
@@ -233,9 +233,11 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Biblioteca
 
     /**
-     * Carga la biblioteca. Con una carpeta elegida: muestra AL INSTANTE la lista guardada de la
-     * última vez y luego, en segundo plano y sin estorbar a la música, recorre la carpeta para
-     * detectar pistas nuevas o borradas. [force] (deslizar hacia abajo) recorre de inmediato.
+     * Carga la biblioteca.
+     * Con una carpeta elegida y permiso de música: una sola consulta al índice de música de
+     * Android (instantánea, con duración y artista). Después, en segundo plano y solo con la
+     * música detenida, un recorrido lento de la carpeta añade letras (.lrc/.txt) y pistas que
+     * Android no indexó. Sin permiso: lista guardada al instante + recorrido de la carpeta.
      */
     private fun loadLibrary(force: Boolean = false) {
         val folder = folders.active
@@ -244,6 +246,36 @@ class MainActivity : AppCompatActivity() {
         loadJob?.cancel()
         enrichJob?.cancel()
         loadJob = lifecycleScope.launch {
+            // ---- Camino rápido: índice de música de Android ----
+            val loc = folder?.let { MediaStoreFolder.locate(it.uri) }
+                ?.takeIf { hasMediaPermission() && MediaStoreFolder.isUsable(this@MainActivity, it) }
+            if (folder != null && loc != null) {
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                val indexed = withContext(Dispatchers.IO) { MediaStoreFolder.load(contentResolver, loc) }
+                if (indexed.isNotEmpty()) {
+                    val cached = withContext(Dispatchers.IO) { LibraryCache.load(this@MainActivity, folder.uri) }.orEmpty()
+                    // Conserva lo que el último recorrido encontró (letras y pistas no indexadas).
+                    val merged = MediaStoreFolder.mergeWithScan(indexed, cached.filter { !it.uri.startsWith("content://media/") })
+                    PerfLog.add("⚡ carpeta desde el índice de Android: ${android.os.SystemClock.elapsedRealtime() - t0} ms (${indexed.size} archivos)")
+                    publishEntries(merged)
+                    binding.swipeRefresh.isRefreshing = false
+                    // Recorrido lento solo para completar: como mucho cada 12 h, y con la música detenida.
+                    val prefs = getSharedPreferences("vista", MODE_PRIVATE)
+                    val scanKey = "recorrido_" + folder.uri.toString().hashCode()
+                    val recent = System.currentTimeMillis() - prefs.getLong(scanKey, 0) < 12 * 3600_000L
+                    if (!force && recent && cached.isNotEmpty()) return@launch
+                    if (!force) waitWhileMusicPlays()
+                    val scanned = timedScan(folder)
+                    prefs.edit().putLong(scanKey, System.currentTimeMillis()).apply()
+                    withContext(Dispatchers.IO) { LibraryCache.save(this@MainActivity, folder.uri, scanned) }
+                    val completed = MediaStoreFolder.mergeWithScan(indexed, scanned)
+                    if (!LibraryCache.sameFiles(allEntries, completed) || completed.count { it.lyricsUri != null } != allEntries.count { it.lyricsUri != null }) {
+                        publishEntries(completed)
+                    }
+                    return@launch
+                }
+            }
+            // ---- Camino sin índice: lista guardada + recorrido de la carpeta ----
             var showedCache = false
             if (folder != null && !force) {
                 val cached = withContext(Dispatchers.IO) { LibraryCache.load(this@MainActivity, folder.uri) }
@@ -252,31 +284,55 @@ class MainActivity : AppCompatActivity() {
                     binding.swipeRefresh.isRefreshing = false
                     showedCache = true
                     startEnrichment()
-                    // Si la música ya arrancó, el recorrido espera (máx. 2 min) para no competir con ella.
-                    kotlinx.coroutines.delay(3_000)
-                    var waited = 0
-                    while (PlayGate.busy() && waited < 120) {
-                        kotlinx.coroutines.delay(1_000)
-                        waited++
-                    }
+                    waitWhileMusicPlays()
                 }
             }
-            val t0 = android.os.SystemClock.elapsedRealtime()
-            val fresh = withContext(Dispatchers.IO) {
-                if (folder != null) {
-                    runCatching { FolderScanner(contentResolver).scan(folder.uri) }.getOrDefault(emptyList())
-                } else {
-                    MediaRepository(contentResolver).loadAll()
+            val fresh = if (folder != null) timedScan(folder) else {
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                withContext(Dispatchers.IO) { MediaRepository(contentResolver).loadAll() }.also {
+                    PerfLog.add("📱 leer teléfono: ${android.os.SystemClock.elapsedRealtime() - t0} ms (${it.size} archivos)")
                 }
             }
-            val ms = android.os.SystemClock.elapsedRealtime() - t0
-            PerfLog.add((if (folder != null) "📁 recorrer carpeta" else "📱 leer teléfono") + ": $ms ms (${fresh.size} archivos)")
             binding.swipeRefresh.isRefreshing = false
             if (folder != null) withContext(Dispatchers.IO) { LibraryCache.save(this@MainActivity, folder.uri, fresh) }
             if (showedCache && LibraryCache.sameFiles(allEntries, fresh)) return@launch // sin cambios
             publishEntries(fresh)
             if (folder != null && fresh.isNotEmpty()) startEnrichment()
+            // Sugerir el permiso de música una vez: con él, la carpeta carga al instante.
+            if (folder != null && !hasMediaPermission()) offerFastLoadingOnce()
         }
+    }
+
+    /** Recorrido lento de la carpeta (selector de Android), medido para el diagnóstico. */
+    private suspend fun timedScan(folder: FolderRepository.Folder): List<MediaEntry> {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val list = withContext(Dispatchers.IO) {
+            runCatching { FolderScanner(contentResolver).scan(folder.uri) }.getOrDefault(emptyList())
+        }
+        PerfLog.add("📁 recorrer carpeta: ${android.os.SystemClock.elapsedRealtime() - t0} ms (${list.size} archivos)")
+        return list
+    }
+
+    /** Espera a que no haya música sonando ni cargando (máx. 2 minutos). */
+    private suspend fun waitWhileMusicPlays() {
+        kotlinx.coroutines.delay(3_000)
+        var waited = 0
+        while (PlayGate.busy() && waited < 120) {
+            kotlinx.coroutines.delay(1_000)
+            waited++
+        }
+    }
+
+    private fun offerFastLoadingOnce() {
+        val prefs = getSharedPreferences("vista", MODE_PRIVATE)
+        if (prefs.getBoolean("ofrecio_carga_rapida", false)) return
+        prefs.edit().putBoolean("ofrecio_carga_rapida", true).apply()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.fast_loading_title)
+            .setMessage(R.string.fast_loading_message)
+            .setPositiveButton(R.string.fast_loading_ok) { _, _ -> requestMediaPermissions() }
+            .setNegativeButton(R.string.fast_loading_later, null)
+            .show()
     }
 
     private var enrichJob: kotlinx.coroutines.Job? = null
@@ -543,6 +599,7 @@ class MainActivity : AppCompatActivity() {
         val c = controller ?: return toast(getString(R.string.player_connecting))
         if (position !in list.indices) return
         PlayGate.markPlayRequested()
+        binding.nowPlaying.showPending(list[position])
         // Cola corta alrededor de la pista: enviar muchas pistas al reproductor retrasaba el arranque.
         val from = maxOf(0, position - 10)
         val to = minOf(list.size, position + 60)

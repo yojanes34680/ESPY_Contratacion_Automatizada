@@ -28,6 +28,20 @@ class NowPlayingView @JvmOverloads constructor(
     private var lastArtKey: String? = null
     private val density = resources.displayMetrics.density
 
+    /** Pista tocada que aún no empieza a sonar: se muestra al instante con un indicador. */
+    private var pendingUntil = 0L
+
+    /** Muestra de inmediato la pista elegida (el reproductor puede tardar un momento en arrancar). */
+    fun showPending(entry: MediaEntry) {
+        pendingUntil = android.os.SystemClock.elapsedRealtime() + 20_000
+        b.npTitle.text = entry.title
+        b.npTitle.isSelected = true
+        b.npArtist.text = entry.artist.ifBlank { context.getString(R.string.np_loading) }
+        setArtwork(Artwork.initial(entry.title), null, entry.uri)
+        b.npLoading.visibility = View.VISIBLE
+        b.npArtwork.text = ""
+    }
+
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = refresh()
     }
@@ -162,6 +176,12 @@ class NowPlayingView @JvmOverloads constructor(
         }
         controls.forEach { it.isEnabled = true }
         b.npMiniPlay.isEnabled = true
+        // Indicador de carga: hasta que empiece a sonar (o falle / pasen 20 s).
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (p.isPlaying || p.playerError != null || now > pendingUntil) pendingUntil = 0
+        val loading = pendingUntil > 0 || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING)
+        b.npLoading.visibility = if (loading) View.VISIBLE else View.GONE
+        if (loading) b.npArtwork.text = "" else if (b.npArtwork.text.isEmpty()) b.npArtwork.text = Artwork.initial(b.npTitle.text.toString())
         val md = p.mediaMetadata
         val title = (md.title ?: item.mediaMetadata.title)?.toString().orEmpty()
             .ifBlank { Library.find(item.mediaId)?.title.orEmpty() }

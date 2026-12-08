@@ -417,6 +417,7 @@ class SetlistActivity : AppCompatActivity() {
         val c = controller ?: return toast(getString(R.string.player_connecting))
         if (position !in items.indices) return
         PlayGate.markPlayRequested()
+        binding.nowPlaying.showPending(items[position])
         c.setMediaItems(items.map { it.toMediaItem() }, position, 0L)
         c.prepare()
         c.play()

@@ -178,4 +178,9 @@
     <string name="diag_copied">Diagnóstico copiado: pégalo en el chat con Claude</string>
     <string name="format_converting">Preparando «%1$s» (formato especial)… sonará en unos segundos y la próxima vez será instantánea.</string>
     <string name="format_unsupported">«%1$s» usa un formato que este teléfono no puede reproducir.</string>
+    <string name="fast_loading_title">Carga instantánea de tus pistas</string>
+    <string name="fast_loading_message">Si permites el acceso a música y videos, VozPlayer leerá tu carpeta desde el índice de Android: la lista aparecerá al instante y las canciones arrancarán más rápido.\n\nLa app sigue mostrando solo la carpeta que elegiste.</string>
+    <string name="fast_loading_ok">Permitir</string>
+    <string name="fast_loading_later">Ahora no</string>
+    <string name="np_loading">Cargando…</string>
 </resources>
